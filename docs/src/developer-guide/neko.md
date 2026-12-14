@@ -716,40 +716,48 @@ NEKO_DEBUG=1
 ALLOWED_CDP_ORIGIN=10.0.0.0/8      # example ACL range for automation runners
 ```
 [neko.m1k1o.net](https://neko.m1k1o.net/docs/v3/configuration/authentication) [neko.m1k1o.net](https://neko.m1k1o.net/docs/v3/configuration/webrtc) [neko.m1k1o.net](https://neko.m1k1o.net/docs/v3/faq)
-### Playwright Attach Script (Improved)
-Key best practices: discover the *browser* WebSocket endpoint from `/json/version`; create a context if none returned (some builds start w/ zero pages when headless new); gracefully handle targets; optionally filter to the Neko desktop window by URL. Example:
+### Smoke-test a Playwright CDP attachment
+
+Pass the trusted HTTP discovery base URL (for example, `http://127.0.0.1:9222` for a local Neko setup) or the complete **browser-level** `ws://` or `wss://` URL supplied by your browser host. Treat authenticated endpoint URLs as credentials and keep them out of shell history, source control, and logs.
+
+The following smoke test creates and closes its own tab in the browser's default context. You can keep working in the other tabs on a shared desktop while it runs.
 
 ```js
-// attach-neko.js
+// attach-neko.cjs
 const { chromium } = require('playwright');
 
-(async () => {
-const cdpHttp = process.env.NEKO_CDP_URL || 'http://localhost:9222';
+async function main() {
+  const endpoint = process.env.NEKO_CDP_URL || 'http://127.0.0.1:9222';
+  const browser = await chromium.connectOverCDP(endpoint, { timeout: 10_000 });
+  try {
+    const [context] = browser.contexts();
+    if (!context) throw new Error('Expected the desktop browser context');
 
-// Attach to existing Chromium exposed by Neko's CDP proxy.
-const browser = await chromium.connectOverCDP(cdpHttp);
+    const page = await context.newPage();
+    try {
+      await page.goto('data:text/html,<title>CDP smoke test</title><h1>Connected</h1>');
+      if ((await page.title()) !== 'CDP smoke test') {
+        throw new Error('Unexpected page title');
+      }
+      console.log('CDP attachment verified');
+    } finally {
+      await page.close();
+    }
+  } finally {
+    await browser.close(); // Disconnect this Playwright client from the existing browser.
+  }
+}
 
-// In many cases Neko's running Chromium already has a default context.
-// If none, create one.
-const [defaultContext] = browser.contexts().length
-  ? browser.contexts()
-  : [await browser.newContext()];
-
-// Reuse first existing page or open a new one.
-const page = defaultContext.pages() || await defaultContext.newPage();
-
-await page.goto('https://example.com');
-console.log('Neko page title:', await page.title());
-
-// Get raw CDP session if you want low-level control.
-const client = await page.context().newCDPSession(page);
-const version = await client.send('Browser.getVersion').catch(() => null);
-console.log('CDP Browser Version:', version);
-
-// Keep browser open for human co-driving; do NOT close().
-})();
+main().catch(() => {
+  console.error('CDP smoke test failed. Check endpoint access and the browser context.');
+  process.exitCode = 1;
+});
 ```
-[Playwright](https://playwright.dev/docs/api/class-browsertype) [Playwright](https://playwright.dev/docs/api/class-cdpsession) [GitHub](https://github.com/m1k1o/neko/issues/391)
+
+This check tests the CDP connection only. Neko Agent's desktop actions still depend on the Neko server and its WebRTC connection. For an independent CDP test, you can also try a [hosted virtual browser](https://cloudbrowser.tv/virtual-browser) that provides a browser-level WSS URL.
+
+See Playwright's [connection options](https://playwright.dev/docs/api/class-browsertype#browser-type-connect-over-cdp) and [connected-browser cleanup](https://playwright.dev/docs/api/class-browser#browser-close).
+
 ### Diagnostic CDP Ping Script (Refined from Your `test.js` / `test4.js`)
 Below is a leaner diagnostic that:
 1. Fetches `/json/version`;
